@@ -1,0 +1,11 @@
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "20"
+  NEXT_PUBLIC_BASE_URL = "https://hexgraph.igwe.online"
+
+# Handles SSR, API routes, and image optimisation for Next.js 15
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

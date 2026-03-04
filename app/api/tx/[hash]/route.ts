@@ -10,7 +10,8 @@ import {
   DebugRpcUnsupportedError,
   normalizeCallTracerToFrames
 } from "@/lib/debug-trace";
-import type { TraceResult } from "@/lib/trace-result";
+import { decodeCallInputWithRegistry } from "@/lib/abi-registry";
+import type { TraceCall, TraceResult } from "@/lib/trace-result";
 import { extractTransfers } from "@/lib/transfers";
 
 const DEFAULT_RPC_TIMEOUT_MS = 8_000;
@@ -223,7 +224,11 @@ export async function GET(_request: Request, context: RouteContext) {
     ]);
 
     const calls = normalizeCallTracerToFrames(rawTrace);
-    const extractedTransfers = extractTransfers({ frames: calls, receipt });
+    const traceCalls: TraceCall[] = calls.map((frame) => ({
+      ...frame,
+      ...decodeCallInputWithRegistry(frame.input)
+    }));
+    const extractedTransfers = extractTransfers({ frames: traceCalls, receipt });
 
     const result: TraceResult = {
       tx: {
@@ -237,7 +242,7 @@ export async function GET(_request: Request, context: RouteContext) {
         status: receipt.status,
         gasUsed: receipt.gasUsed.toString()
       },
-      calls,
+      calls: traceCalls,
       transfers: {
         native: extractedTransfers.nativeTransfers,
         erc20: extractedTransfers.erc20Transfers

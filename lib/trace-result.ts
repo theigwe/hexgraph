@@ -20,8 +20,15 @@ export type TraceTransfers = {
   erc20: Erc20Transfer[];
 };
 
+export type TraceCall = CallFrame & {
+  selector: string | null;
+  functionName: string | null;
+  decodedArgs: string[] | null;
+  abiName: string | null;
+};
+
 export type TraceResult = {
   tx: TraceTx;
-  calls: CallFrame[];
+  calls: TraceCall[];
   transfers: TraceTransfers;
 };

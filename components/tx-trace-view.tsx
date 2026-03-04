@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 import ReactFlow, {
@@ -12,14 +13,13 @@ import ReactFlow, {
   type Edge,
   type Node
 } from "reactflow";
-import type { CallFrame } from "@/lib/debug-trace";
-import type { TraceResult } from "@/lib/trace-result";
+import type { TraceCall, TraceResult } from "@/lib/trace-result";
 import type { Erc20Transfer, NativeTransfer } from "@/lib/transfers";
 
 const TX_HASH_REGEX = /^0x[a-fA-F0-9]{64}$/;
 
 type CallTreeNode = {
-  frame: CallFrame;
+  frame: TraceCall;
   children: CallTreeNode[];
 };
 
@@ -91,8 +91,8 @@ const formatCompactAmount = (value: string): string => {
   }
 };
 
-const buildCallTree = (frames: CallFrame[]): CallTreeNode[] => {
-  const byParentId = new Map<string | null, CallFrame[]>();
+const buildCallTree = (frames: TraceCall[]): CallTreeNode[] => {
+  const byParentId = new Map<string | null, TraceCall[]>();
 
   for (const frame of frames) {
     const parentFrames = byParentId.get(frame.parentId) ?? [];
@@ -115,8 +115,8 @@ const buildCallTree = (frames: CallFrame[]): CallTreeNode[] => {
   return buildNodes(null);
 };
 
-const buildCallGraph = (frames: CallFrame[], selectedCallId: string | null) => {
-  const byDepth = new Map<number, CallFrame[]>();
+const buildCallGraph = (frames: TraceCall[], selectedCallId: string | null) => {
+  const byDepth = new Map<number, TraceCall[]>();
   const sortedFrames = [...frames].sort((a, b) => a.index - b.index);
 
   for (const frame of sortedFrames) {
@@ -135,7 +135,9 @@ const buildCallGraph = (frames: CallFrame[], selectedCallId: string | null) => {
           frameId: frame.id,
           label: (
             <div className="min-w-[170px]">
-              <p className="font-mono text-[11px] text-emerald-300">{frame.type ?? "CALL"}</p>
+              <p className="font-mono text-[11px] text-emerald-300">
+                {frame.type ?? "CALL"} · {frame.functionName ?? frame.selector ?? "unknown"}
+              </p>
               <p className="truncate font-mono text-[11px] text-slate-300">
                 {shortHex(frame.from)}
                 {" -> "}
@@ -310,15 +312,18 @@ const Row = ({ label, value }: { label: string; value: string }) => (
 );
 
 export function TxTraceView({ hash }: { hash: string }) {
+  const router = useRouter();
   const [data, setData] = useState<TraceResult | null>(null);
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
   const [selectedTransferEdgeId, setSelectedTransferEdgeId] = useState<string | null>(null);
   const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
   const [graphMode, setGraphMode] = useState<GraphMode>("call");
+  const [isGraphFullscreen, setIsGraphFullscreen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [hashInput, setHashInput] = useState(hash.toLowerCase());
 
   const normalizedHash = hash.toLowerCase();
   const isValidHash = TX_HASH_REGEX.test(hash);
@@ -378,6 +383,48 @@ export function TxTraceView({ hash }: { hash: string }) {
       controller.abort();
     };
   }, [isValidHash, normalizedHash, refreshNonce]);
+
+  useEffect(() => {
+    if (!isGraphFullscreen) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsGraphFullscreen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [isGraphFullscreen]);
+
+  // Keep the header input in sync when navigating to a new hash via the URL
+  useEffect(() => {
+    setHashInput(normalizedHash);
+  }, [normalizedHash]);
+
+  const handleHashNavigate = (event: { preventDefault(): void }) => {
+    event.preventDefault();
+    const trimmed = hashInput.trim().toLowerCase();
+    if (TX_HASH_REGEX.test(trimmed) && trimmed !== normalizedHash) {
+      router.push(`/tx/${trimmed}`);
+    }
+  };
+
+  const handleHashPaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = event.clipboardData.getData("text").trim().toLowerCase();
+    if (TX_HASH_REGEX.test(pasted) && pasted !== normalizedHash) {
+      event.preventDefault();
+      router.push(`/tx/${pasted}`);
+    }
+  };
 
   const tree = useMemo(() => buildCallTree(data?.calls ?? []), [data?.calls]);
 
@@ -472,6 +519,9 @@ export function TxTraceView({ hash }: { hash: string }) {
             <span className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-emerald-300">
               {frame.type ?? "CALL"}
             </span>
+            <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em] text-sky-300">
+              {frame.functionName ?? frame.selector ?? "unknown"}
+            </span>
             <span className="truncate font-mono text-xs text-slate-300">{shortHex(frame.to ?? frame.from)}</span>
             {frame.error ? <span className="text-xs text-rose-400">reverted</span> : null}
           </button>
@@ -487,27 +537,50 @@ export function TxTraceView({ hash }: { hash: string }) {
   return (
     <main className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(16,185,129,0.12),_transparent_45%),linear-gradient(180deg,#020617_0%,#020617_60%,#000000_100%)] px-4 py-8 sm:px-8">
       <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6">
-        <header className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-5 shadow-xl shadow-slate-950/40 backdrop-blur">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-2">
-              <p className="text-xs uppercase tracking-[0.16em] text-emerald-400">Transaction Trace</p>
-              <h1 className="font-mono text-sm text-slate-200 sm:text-base">{normalizedHash}</h1>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRefreshNonce((value) => value + 1)}
-                className="rounded-md border border-emerald-600/80 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300 hover:bg-emerald-500/20"
-              >
-                Refresh
-              </button>
-              <Link
-                href="/"
-                className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:border-slate-500"
-              >
-                Home
-              </Link>
-            </div>
+        <header className="rounded-2xl border border-slate-800/90 bg-slate-900/80 px-4 py-3 shadow-xl shadow-slate-950/40 backdrop-blur">
+          <div className="flex items-center gap-3">
+            {/* Back to home */}
+            <Link
+              href="/"
+              aria-label="Back to home"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 text-slate-400 transition hover:border-slate-500 hover:text-slate-200"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden>
+                <path d="M10 4L4 10l6 6M4 10h12" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </Link>
+
+            {/* Brand */}
+            <span className="shrink-0 text-sm font-bold text-slate-200">HexGraph</span>
+            <span className="shrink-0 text-slate-700">/</span>
+
+            {/* Editable hash */}
+            <form onSubmit={handleHashNavigate} className="min-w-0 flex-1">
+              <input
+                value={hashInput}
+                onChange={(e) => setHashInput(e.target.value)}
+                onPaste={handleHashPaste}
+                onBlur={() => setHashInput(normalizedHash)}
+                placeholder="0x…"
+                spellCheck={false}
+                autoComplete="off"
+                inputMode="search"
+                aria-label="Transaction hash"
+                className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 font-mono text-sm text-slate-300 outline-none transition placeholder:text-slate-600 hover:border-slate-700 focus:border-slate-600 focus:bg-slate-950 focus:text-slate-100 focus:ring-1 focus:ring-emerald-500/30"
+              />
+            </form>
+
+            {/* Refresh */}
+            <button
+              type="button"
+              onClick={() => setRefreshNonce((value) => value + 1)}
+              aria-label="Refresh trace"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 text-slate-400 transition hover:border-emerald-600/60 hover:text-emerald-400"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden>
+                <path d="M4 10a6 6 0 106-6H7M7 4L4 7l3 3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
           </div>
         </header>
 
@@ -526,6 +599,7 @@ export function TxTraceView({ hash }: { hash: string }) {
 
         {!isLoading && !error && data ? (
           <div className="grid gap-6 xl:grid-cols-[minmax(300px,1fr)_minmax(0,1.45fr)_minmax(330px,1fr)]">
+            {isGraphFullscreen ? <div className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm" /> : null}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 shadow-2xl shadow-black/20">
               <div className="mb-4 flex items-end justify-between border-b border-slate-800 px-2 pb-3">
                 <div>
@@ -548,32 +622,83 @@ export function TxTraceView({ hash }: { hash: string }) {
               </div>
             </section>
 
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 shadow-2xl shadow-black/20">
+            <section
+              className={`border border-slate-800 bg-slate-900/80 p-4 shadow-2xl shadow-black/20 ${
+                isGraphFullscreen
+                  ? "fixed inset-4 z-50 rounded-2xl bg-slate-900/95"
+                  : "rounded-2xl"
+              }`}
+            >
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-lg font-semibold text-slate-100">Graph View</h2>
-                <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setGraphMode("call")}
-                    className={`rounded-l-lg px-3 py-1.5 text-xs uppercase tracking-[0.1em] ${
-                      graphMode === "call" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-300"
-                    }`}
+                    onClick={() => setIsGraphFullscreen((value) => !value)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 text-slate-200 hover:border-slate-500"
+                    aria-label={isGraphFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                    title={isGraphFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
                   >
-                    Call Graph
+                    {isGraphFullscreen ? (
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        className="h-4 w-4"
+                        aria-hidden="true"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 3H3v6M3 3l7 7" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 21h6v-6m0 6-7-7" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M21 9V3h-6m6 0-7 7" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 15v6h6m-6 0 7-7" />
+                      </svg>
+                    ) : (
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        className="h-4 w-4"
+                        aria-hidden="true"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 3H3v6" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 3h6v6" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v6h-6" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 21H3v-6" />
+                      </svg>
+                    )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setGraphMode("transfer")}
-                    className={`rounded-r-lg px-3 py-1.5 text-xs uppercase tracking-[0.1em] ${
-                      graphMode === "transfer" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-300"
-                    }`}
-                  >
-                    Transfer Graph
-                  </button>
+                  <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => setGraphMode("call")}
+                      className={`rounded-l-lg px-3 py-1.5 text-xs uppercase tracking-[0.1em] ${
+                        graphMode === "call" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-300"
+                      }`}
+                    >
+                      Call Graph
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGraphMode("transfer")}
+                      className={`rounded-r-lg px-3 py-1.5 text-xs uppercase tracking-[0.1em] ${
+                        graphMode === "transfer" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-300"
+                      }`}
+                    >
+                      Transfer Graph
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <div className="h-[72vh] min-h-[560px] overflow-hidden rounded-xl border border-slate-800 bg-slate-950/40">
+              <div
+                className={`overflow-hidden rounded-xl border border-slate-800 bg-slate-950/40 ${
+                  isGraphFullscreen ? "h-[calc(100vh-150px)] min-h-0" : "h-[72vh] min-h-[560px]"
+                }`}
+              >
                 {graphMode === "call" ? (
                   <ReactFlow
                     nodes={callGraph.nodes}
@@ -648,12 +773,32 @@ export function TxTraceView({ hash }: { hash: string }) {
                       <Row label="Parent ID" value={selectedCall.parentId ?? "null"} />
                       <Row label="Depth" value={String(selectedCall.depth)} />
                       <Row label="Type" value={selectedCall.type ?? "null"} />
+                      <Row label="Function" value={selectedCall.functionName ?? "unknown"} />
+                      <Row label="Selector" value={selectedCall.selector ?? "null"} />
                       <Row label="From" value={selectedCall.from ?? "null"} />
                       <Row label="To" value={selectedCall.to ?? "null"} />
                       <Row label="Value (wei)" value={selectedCall.value ?? "0"} />
                       <Row label="Gas Used" value={selectedCall.gasUsed ?? "null"} />
                       <Row label="Error" value={selectedCall.error ?? "none"} />
                     </dl>
+                    <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+                      <p className="text-xs uppercase tracking-[0.1em] text-slate-400">
+                        Decoded Args {selectedCall.abiName ? `(${selectedCall.abiName})` : ""}
+                      </p>
+                      {selectedCall.decodedArgs && selectedCall.decodedArgs.length > 0 ? (
+                        <ul className="mt-2 space-y-1 font-mono text-xs text-slate-200">
+                          {selectedCall.decodedArgs.map((arg, index) => (
+                            <li key={`${selectedCall.id}-arg-${index}`} className="break-all">
+                              <span className="text-slate-400">[{index}]</span> {arg}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-2 text-xs text-slate-400">
+                          No ABI decode available. Fallback selector is shown above.
+                        </p>
+                      )}
+                    </div>
                   </section>
                 ) : null}
 
